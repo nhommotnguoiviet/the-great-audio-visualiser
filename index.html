@@ -28,12 +28,78 @@
             background: rgba(0, 0, 0, 0.7);
             color: #fff;
         }
+
+        #mic,
+        #file::file-selector-button {
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            border-radius: 999px;
+            background: #1c1c28;
+            color: #fff;
+            font: bold 13px sans-serif;
+            cursor: pointer;
+        }
+
+        #file::file-selector-button {
+            margin-right: 8px;
+            padding: 9px 16px;
+            background: #1c1c28;
+            box-shadow: 0 4px 0 #000;
+            transition: transform 0.1s, box-shadow 0.1s;
+        }
+
+        #file::file-selector-button:active {
+            transform: translateY(4px);
+            box-shadow: 0 0 0 #000;
+        }
+
+        #mic {
+            position: relative;
+            padding: 9px 14px 9px 66px;
+        }
+
+        #mic::before,
+        #mic::after {
+            content: "";
+            position: absolute;
+            top: 50%;
+            border-radius: 999px;
+            transform: translateY(-50%);
+            transition: 0.25s;
+        }
+
+        #mic::before {
+            left: 8px;
+            width: 48px;
+            height: 24px;
+            background: #555;
+        }
+
+        #mic::after {
+            left: 11px;
+            width: 18px;
+            height: 18px;
+            background: #fff;
+        }
+
+        #mic[aria-checked="true"]::before {
+            background: #2fe37a;
+        }
+
+        #mic[aria-checked="true"]::after {
+            left: 35px;
+        }
+
+        #mic:disabled {
+            opacity: 0.6;
+            cursor: wait;
+        }
     </style>
 </head>
 <body>
     <div id="controls">
         <input type="file" id="file" accept="audio/*">
         <audio id="audio" controls></audio>
+        <button id="mic" type="button" role="switch" aria-checked="false">Microphone</button>
     </div>
     <canvas id="canvas"></canvas>
 
@@ -42,6 +108,7 @@
         const audio = document.getElementById("audio");
         const canvas = document.getElementById("canvas");
         const ctx = canvas.getContext("2d");
+        const mic = document.getElementById("mic");
 
         const points = 120;
         const ringDelay = 90;
@@ -64,15 +131,17 @@
         let analyzer;
         let data;
 
-        audio.onplay = () => {
+        let micStream;
+
+        function setupAudio() {
             if (!audioCtx) {
                 audioCtx = new AudioContext();
-
-                const source = audioCtx.createMediaElementSource(audio);
                 analyzer = audioCtx.createAnalyser();
 
+                const source = audioCtx.createMediaElementSource(audio);
+
                 source.connect(analyzer);
-                analyzer.connect(audioCtx.destination);
+                source.connect(audioCtx.destination);
 
                 analyzer.fftSize = 8192;
                 analyzer.smoothingTimeConstant = 0.6;
@@ -81,6 +150,56 @@
             }
 
             audioCtx.resume();
+        }
+
+        let micSource;
+
+        function stopMic() {
+            if (!micStream) return;
+
+            micSource.disconnect();
+            micStream.getTracks().forEach(track => track.stop());
+            micStream = null;
+            mic.setAttribute("aria-checked", "false");
+        }
+
+        async function startMic() {
+            mic.disabled = true;
+
+            try {
+                setupAudio();
+
+                micStream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        echoCancellation: false,
+                        noiseSuppression: false,
+                        autoGainControl: false
+                    }
+                });
+
+                audio.pause();
+
+                micSource = audioCtx.createMediaStreamSource(micStream);
+                micSource.connect(analyzer);
+                mic.setAttribute("aria-checked", "true");
+            } catch (error) {
+                alert("Could not use the microphone: " + error.message);
+            }
+
+            mic.disabled = false;
+        }
+
+        mic.onclick = () => {
+            if (micStream) {
+                stopMic();
+            } else {
+                startMic();
+            }
+        };
+
+        audio.onplay = () => {
+            stopMic();
+            setupAudio();
         };
 
         let rings = [];
@@ -185,7 +304,7 @@
         function draw(time) {
             if (data) analyzer.getByteFrequencyData(data);
 
-            const playing = !audio.paused;
+            const playing = !audio.paused || Boolean(micStream);
             const bass = getLoudness(30, 150);
             const treble = getLoudness(4000, maxFrequency);
 
