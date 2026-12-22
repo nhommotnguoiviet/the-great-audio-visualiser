@@ -3,71 +3,242 @@
 <head>
     <meta charset="UTF-8">
     <title>The Great Audio Visualizer</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #000;
+        }
+
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #controls {
+            position: fixed;
+            left: 12px;
+            bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px 12px;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, 0.7);
+            color: #fff;
+        }
+    </style>
 </head>
 <body>
-    <input type="file" id="file" accept="audio/*">
-    <audio id="audio" controls></audio>
-    <canvas id="canvas" width="800" height="300"></canvas>
+    <div id="controls">
+        <input type="file" id="file" accept="audio/*">
+        <audio id="audio" controls></audio>
+    </div>
+    <canvas id="canvas"></canvas>
 
     <script>
-        const file = document.getElementById("file"); // file uploader
-        const audio = document.getElementById("audio"); // you play audio through this
-        const canvas = document.getElementById("canvas"); // the tag we draw our visualizer to
-        const ctx = canvas.getContext("2d"); // allows us to draw to the canvas
+        const file = document.getElementById("file");
+        const audio = document.getElementById("audio");
+        const canvas = document.getElementById("canvas");
+        const ctx = canvas.getContext("2d");
 
-        file.onchange = () => { // makes the function run whenever you upload a file
-            if (!file.files.length) return; // only run if a file was selected
+        const points = 120;
+        const ringDelay = 90;
+        const ringGrowth = 1.14;
+        const spikeSize = 0.55;
+        const hueSpeed = 0.3;
+        const spinSpeed = 0.02;
+        const heavyBassStart = 0.8;
+        const heavyBassStop = 0.72;
+        const minFrequency = 30;
+        const maxFrequency = 14000;
 
-            audio.src = URL.createObjectURL(file.files[0]); // turn your audio into usable data for your script
+        file.onchange = () => {
+            if (!file.files.length) return;
+
+            audio.src = URL.createObjectURL(file.files[0]);
         };
 
-        let audioCtx; // lets us interact with the browser's audio
-        let analyzer; // the audio analyzer!
-        let data; // frequency data
+        let audioCtx;
+        let analyzer;
+        let data;
 
-        audio.onplay = () => { // upon playing the song
-            if (!audioCtx) { // make sure everything is only initialized once
-                audioCtx = new AudioContext(); // if the browser-audio connection doesn't exist, create it!
+        audio.onplay = () => {
+            if (!audioCtx) {
+                audioCtx = new AudioContext();
 
-                const source = audioCtx.createMediaElementSource(audio); // audio source
+                const source = audioCtx.createMediaElementSource(audio);
                 analyzer = audioCtx.createAnalyser();
 
-                source.connect(analyzer); // connect analyzer to the audio 
-                analyzer.connect(audioCtx.destination); // send to your speakers
+                source.connect(analyzer);
+                analyzer.connect(audioCtx.destination);
 
-                analyzer.fftSize = 8192; // scary fast fourier transform, the math that lets this happen
-                analyzer.smoothingTimeConstant = 0.5;
+                analyzer.fftSize = 8192;
+                analyzer.smoothingTimeConstant = 0.6;
 
-                data = new Uint8Array(analyzer.frequencyBinCount); // array of frequencies!
-
-                draw();
+                data = new Uint8Array(analyzer.frequencyBinCount);
             }
 
             audioCtx.resume();
         };
 
-        function draw() { // define a function called 'draw'
-            analyzer.getByteFrequencyData(data);
+        let rings = [];
+        let background = "#000";
+        let wasPlaying = false;
+        let lastRingTime = 0;
+        let lastFrameTime = 0;
+        let pulse = 0;
+        let bassLevel = 0;
+        let heavyBass = false;
+        let spinDirection = 1;
+        let rotation = 0;
 
-            ctx.clearRect(0, 0, canvas.width, canvas.height); // clear any other rectangles
+        function resizeCanvas() {
+            canvas.width = window.innerWidth * devicePixelRatio;
+            canvas.height = window.innerHeight * devicePixelRatio;
+        }
 
-            const barWidth = canvas.width / data.length; // define a bar width
+        function getLoudness(lowFrequency, highFrequency) {
+            if (!data) return 0;
 
-            for (let i = 0; i < data.length; i++) { // loop through all frequencies in our data
+            const binWidth = audioCtx.sampleRate / analyzer.fftSize;
+            const start = Math.floor(lowFrequency / binWidth);
+            const end = Math.min(data.length - 1, Math.ceil(highFrequency / binWidth));
+            let total = 0;
 
-                ctx.fillStyle = `hsl(${i / data.length * 360 + 5}, 80%, 60%)`;
-
-                const height = (data[i] / 255) * canvas.height;
-
-                ctx.fillRect(
-                    i * barWidth,
-                    canvas.height - height,
-                    barWidth - 1,
-                    height
-                ); // create one bar!
+            for (let i = start; i <= end; i++) {
+                total += data[i];
             }
+
+            return total / (end - start + 1) / 255;
+        }
+
+        function getLevel(frequency) {
+            const binWidth = audioCtx.sampleRate / analyzer.fftSize;
+            const bin = Math.min(data.length - 2, frequency / binWidth);
+            const i = Math.floor(bin);
+
+            return (data[i] + (data[i + 1] - data[i]) * (bin - i)) / 255;
+        }
+
+        function getColor(time) {
+            return `hsl(${(time * hueSpeed) % 360}, 92%, 55%)`;
+        }
+
+        function makeShape(treble) {
+            const shape = new Array(points + 1).fill(0);
+
+            if (!data) return shape;
+
+            const levels = [];
+
+            for (let i = 0; i <= points; i++) {
+                const frequency = minFrequency * Math.pow(maxFrequency / minFrequency, i / points);
+                levels.push(getLevel(frequency));
+            }
+
+            for (let i = 0; i <= points; i++) {
+                const position = i / points;
+
+                let total = 0;
+                let count = 0;
+
+                for (let j = Math.max(0, i - 4); j <= Math.min(points, i + 4); j++) {
+                    total += levels[j];
+                    count++;
+                }
+
+                const peak = Math.max(0, levels[i] - total / count);
+                const loud = Math.pow(levels[i], 3);
+                const bassBoost = 1 - 0.7 * position;
+                const ripple = (i % 4 < 2 ? 1 : 0) * treble * 0.06;
+
+                shape[i] = (loud * bassBoost + peak * 1.2 * (1 - 0.6 * position)) * spikeSize + ripple * levels[i];
+            }
+
+            return shape;
+        }
+
+        function drawShape(shape, radius, color) {
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height / 2;
+
+            ctx.beginPath();
+
+            for (let i = 0; i < points * 2; i++) {
+                const index = i <= points ? i : points * 2 - i;
+                const angle = Math.PI / 2 - (i / points) * Math.PI + rotation;
+                const length = radius * (1 + shape[index]);
+
+                ctx.lineTo(
+                    centerX + Math.cos(angle) * length,
+                    centerY + Math.sin(angle) * length
+                );
+            }
+
+            ctx.closePath();
+            ctx.fillStyle = color;
+            ctx.fill();
+        }
+
+        function draw(time) {
+            if (data) analyzer.getByteFrequencyData(data);
+
+            const playing = !audio.paused;
+            const bass = getLoudness(30, 150);
+            const treble = getLoudness(4000, maxFrequency);
+
+            pulse += (Math.pow(bass, 2) - pulse) * 0.3;
+            bassLevel += (bass - bassLevel) * 0.1;
+
+            if (bassLevel > heavyBassStart) heavyBass = true;
+            if (bassLevel < heavyBassStop) heavyBass = false;
+
+            spinDirection += ((heavyBass ? -1 : 1) - spinDirection) * 0.08;
+
+            if (playing) {
+                rotation += (time - lastFrameTime) * spinSpeed * spinDirection * Math.PI / 180;
+            }
+
+            lastFrameTime = time;
+
+            const radius = Math.min(canvas.width, canvas.height) * 0.18 * (1 + pulse * 0.35);
+            const corner = Math.hypot(canvas.width / 2, canvas.height / 2);
+            const shape = makeShape(treble);
+
+            if (playing && time - lastRingTime >= ringDelay) {
+                rings.push({ shape: shape, time: time, color: getColor(time) });
+                lastRingTime = time;
+            } else if (!playing && wasPlaying) {
+                rings.push({ shape: shape, time: time, color: "#000" });
+            }
+
+            wasPlaying = playing;
+
+            function getRadius(ring) {
+                return radius * Math.pow(ringGrowth, (time - ring.time) / ringDelay);
+            }
+
+            while (rings.length && getRadius(rings[0]) > corner) {
+                background = rings.shift().color;
+            }
+
+            ctx.fillStyle = background;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            for (let i = 0; i < rings.length; i++) {
+                drawShape(rings[i].shape, getRadius(rings[i]), rings[i].color);
+            }
+
+            drawShape(shape, radius, "#fdf6f3");
+
             requestAnimationFrame(draw);
         }
+
+        window.onresize = resizeCanvas;
+        resizeCanvas();
+        requestAnimationFrame(draw);
     </script>
 </body>
 </html>
