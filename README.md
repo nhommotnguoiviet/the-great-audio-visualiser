@@ -20,7 +20,7 @@ every few milliseconds the circle leaves a copy of its shape behind that grows o
 
 its all in one file (index.html) with no libraries or anything.
 ## How to run it
-open this link to test it out yourself:
+open this link to test it out yourself: https://nhommotnguoiviet.github.io/the-great-audio-visualiser/
 
 ## Cool demonstration
 ![alt text](demo.png)
