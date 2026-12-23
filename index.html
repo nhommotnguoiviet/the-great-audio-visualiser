@@ -116,10 +116,15 @@
         const spikeSize = 0.55;
         const hueSpeed = 0.3;
         const spinSpeed = 0.02;
-        const heavyBassStart = 0.8;
-        const heavyBassStop = 0.72;
-        const minFrequency = 30;
-        const maxFrequency = 14000;
+        const reverseTime = 500;
+
+        // Left circle is bass, right circle is treble.
+        // spike is how far above its recent average a band must jump to reverse that circle's spin.
+        // gain lifts the treble, which is much quieter than the bass in most audio.
+        const circles = [
+            { min: 30, max: 250, pulseMax: 150, gain: 1, smoothing: 12, ripple: false, spike: 0.1 },
+            { min: 4000, max: 14000, pulseMax: 14000, gain: 1.6, smoothing: 4, ripple: true, spike: 0.08 }
+        ].map(band => ({ ...band, pulse: 0, average: 0, reverseUntil: 0, spinDirection: 1, rotation: 0 }));
 
         file.onchange = () => {
             if (!file.files.length) return;
@@ -207,11 +212,6 @@
         let wasPlaying = false;
         let lastRingTime = 0;
         let lastFrameTime = 0;
-        let pulse = 0;
-        let bassLevel = 0;
-        let heavyBass = false;
-        let spinDirection = 1;
-        let rotation = 0;
 
         function resizeCanvas() {
             canvas.width = window.innerWidth * devicePixelRatio;
@@ -245,7 +245,7 @@
             return `hsl(${(time * hueSpeed) % 360}, 92%, 55%)`;
         }
 
-        function makeShape(treble) {
+        function makeShape(circle, treble) {
             const shape = new Array(points + 1).fill(0);
 
             if (!data) return shape;
@@ -253,8 +253,8 @@
             const levels = [];
 
             for (let i = 0; i <= points; i++) {
-                const frequency = minFrequency * Math.pow(maxFrequency / minFrequency, i / points);
-                levels.push(getLevel(frequency));
+                const frequency = circle.min * Math.pow(circle.max / circle.min, i / points);
+                levels.push(Math.min(1, getLevel(frequency) * circle.gain));
             }
 
             for (let i = 0; i <= points; i++) {
@@ -263,7 +263,7 @@
                 let total = 0;
                 let count = 0;
 
-                for (let j = Math.max(0, i - 4); j <= Math.min(points, i + 4); j++) {
+                for (let j = Math.max(0, i - circle.smoothing); j <= Math.min(points, i + circle.smoothing); j++) {
                     total += levels[j];
                     count++;
                 }
@@ -271,7 +271,7 @@
                 const peak = Math.max(0, levels[i] - total / count);
                 const loud = Math.pow(levels[i], 3);
                 const bassBoost = 1 - 0.7 * position;
-                const ripple = (i % 4 < 2 ? 1 : 0) * treble * 0.06;
+                const ripple = circle.ripple && i % 4 < 2 ? treble * 0.06 : 0;
 
                 shape[i] = (loud * bassBoost + peak * 1.2 * (1 - 0.6 * position)) * spikeSize + ripple * levels[i];
             }
@@ -279,8 +279,7 @@
             return shape;
         }
 
-        function drawShape(shape, radius, color) {
-            const centerX = canvas.width / 2;
+        function drawShape(shape, centerX, radius, rotation, color) {
             const centerY = canvas.height / 2;
 
             ctx.beginPath();
@@ -301,56 +300,76 @@
             ctx.fill();
         }
 
+        function updateCircle(circle, centerX, width, time, playing, treble) {
+            const loudness = Math.min(1, getLoudness(circle.min, circle.pulseMax) * circle.gain);
+
+            circle.pulse += (Math.pow(loudness, 2) - circle.pulse) * 0.3;
+
+            if (loudness - circle.average > circle.spike) circle.reverseUntil = time + reverseTime;
+            circle.average += (loudness - circle.average) * 0.05;
+
+            circle.spinDirection += ((time < circle.reverseUntil ? -1 : 1) - circle.spinDirection) * 0.15;
+
+            if (playing) {
+                circle.rotation += (time - lastFrameTime) * spinSpeed * circle.spinDirection * Math.PI / 180;
+            }
+
+            return {
+                centerX: centerX,
+                rotation: circle.rotation,
+                radius: Math.min(width, canvas.height) * 0.18 * (1 + circle.pulse * 0.35),
+                shape: makeShape(circle, treble)
+            };
+        }
+
         function draw(time) {
             if (data) analyzer.getByteFrequencyData(data);
 
             const playing = !audio.paused || Boolean(micStream);
-            const bass = getLoudness(30, 150);
-            const treble = getLoudness(4000, maxFrequency);
+            const treble = getLoudness(4000, 14000);
 
-            pulse += (Math.pow(bass, 2) - pulse) * 0.3;
-            bassLevel += (bass - bassLevel) * 0.1;
-
-            if (bassLevel > heavyBassStart) heavyBass = true;
-            if (bassLevel < heavyBassStop) heavyBass = false;
-
-            spinDirection += ((heavyBass ? -1 : 1) - spinDirection) * 0.08;
-
-            if (playing) {
-                rotation += (time - lastFrameTime) * spinSpeed * spinDirection * Math.PI / 180;
-            }
-
+            const half = canvas.width / 2;
+            const current = [
+                updateCircle(circles[0], half / 2, half, time, playing, treble),
+                updateCircle(circles[1], half * 1.5, half, time, playing, treble)
+            ];
             lastFrameTime = time;
-
-            const radius = Math.min(canvas.width, canvas.height) * 0.18 * (1 + pulse * 0.35);
-            const corner = Math.hypot(canvas.width / 2, canvas.height / 2);
-            const shape = makeShape(treble);
+            const shapes = current.map(circle => circle.shape);
 
             if (playing && time - lastRingTime >= ringDelay) {
-                rings.push({ shape: shape, time: time, color: getColor(time) });
+                rings.push({ shapes: shapes, time: time, color: getColor(time) });
                 lastRingTime = time;
             } else if (!playing && wasPlaying) {
-                rings.push({ shape: shape, time: time, color: "#000" });
+                rings.push({ shapes: shapes, time: time, color: "#000" });
             }
 
-            wasPlaying = playing;
-
-            function getRadius(ring) {
-                return radius * Math.pow(ringGrowth, (time - ring.time) / ringDelay);
+            function getGrowth(ring) {
+                return Math.pow(ringGrowth, (time - ring.time) / ringDelay);
             }
 
-            while (rings.length && getRadius(rings[0]) > corner) {
+            // A ring is done once each circle's copy of it covers that circle's half of the screen
+            const corner = Math.hypot(half / 2, canvas.height / 2);
+            const smallestRadius = Math.min(current[0].radius, current[1].radius);
+
+            while (rings.length && smallestRadius * getGrowth(rings[0]) > corner) {
                 background = rings.shift().color;
             }
 
             ctx.fillStyle = background;
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            for (let i = 0; i < rings.length; i++) {
-                drawShape(rings[i].shape, getRadius(rings[i]), rings[i].color);
+            // Draw both circles' rings of the same age together so they merge into each other
+            for (const ring of rings) {
+                current.forEach((circle, i) => {
+                    drawShape(ring.shapes[i], circle.centerX, circle.radius * getGrowth(ring), circle.rotation, ring.color);
+                });
             }
 
-            drawShape(shape, radius, "#fdf6f3");
+            for (const circle of current) {
+                drawShape(circle.shape, circle.centerX, circle.radius, circle.rotation, "#fdf6f3");
+            }
+
+            wasPlaying = playing;
 
             requestAnimationFrame(draw);
         }
