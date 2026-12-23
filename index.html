@@ -98,7 +98,7 @@
 <body>
     <div id="controls">
         <input type="file" id="file" accept="audio/*">
-        <audio id="audio" controls></audio>
+        <audio id="audio" src="Swinging Keys.mp3" controls></audio>
         <button id="mic" type="button" role="switch" aria-checked="false">Microphone</button>
     </div>
     <canvas id="canvas"></canvas>
@@ -118,9 +118,6 @@
         const spinSpeed = 0.02;
         const reverseTime = 500;
 
-        // Left circle is bass, right circle is treble.
-        // spike is how far above its recent average a band must jump to reverse that circle's spin.
-        // gain lifts the treble, which is much quieter than the bass in most audio.
         const circles = [
             { min: 30, max: 250, pulseMax: 150, gain: 1, smoothing: 12, ripple: false, spike: 0.1 },
             { min: 4000, max: 14000, pulseMax: 14000, gain: 1.6, smoothing: 4, ripple: true, spike: 0.08 }
@@ -131,6 +128,20 @@
 
             audio.src = URL.createObjectURL(file.files[0]);
         };
+
+        async function selectDefaultSong() {
+            const response = await fetch("Swinging Keys.mp3");
+            if (!response.ok) return;
+
+            const song = await response.blob();
+            if (file.files.length) return;
+
+            const chosen = new DataTransfer();
+            chosen.items.add(new File([song], "Swinging Keys.mp3", { type: "audio/mpeg" }));
+            file.files = chosen.files;
+        }
+
+        selectDefaultSong();
 
         let audioCtx;
         let analyzer;
@@ -347,7 +358,6 @@
                 return Math.pow(ringGrowth, (time - ring.time) / ringDelay);
             }
 
-            // A ring is done once each circle's copy of it covers that circle's half of the screen
             const corner = Math.hypot(half / 2, canvas.height / 2);
             const smallestRadius = Math.min(current[0].radius, current[1].radius);
 
@@ -358,7 +368,6 @@
             ctx.fillStyle = background;
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            // Draw both circles' rings of the same age together so they merge into each other
             for (const ring of rings) {
                 current.forEach((circle, i) => {
                     drawShape(ring.shapes[i], circle.centerX, circle.radius * getGrowth(ring), circle.rotation, ring.color);
